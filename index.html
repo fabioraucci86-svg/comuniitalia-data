@@ -1195,7 +1195,7 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <span class="tag tag-green">📸 Fotografie Reali Wikimedia Commons</span>
+              <span class="tag tag-green">📸 Vedute Ufficiali Wikipedia &amp; Monumenti d'Italia</span>
               <h2 class="serif" style="margin:6px 0 0;">Scorcio Segreto</h2>
             </div>
             <div style="text-align:right;">
@@ -1216,9 +1216,12 @@
           </div>
 
           <div class="quiz-options" id="scorcioQuickOptions"></div>
-          <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;">
-            <span style="font-size:11.5px;color:var(--subtext);" id="scorcioAttribution">Foto: Wikimedia Commons (licenza libera)</span>
-            <button class="btn btn-primary" id="btnNextScorcio" style="display:none;padding:9px 16px;" onclick="caricaNuovoScorcio()">Prossimo Scorcio ➜</button>
+          <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span style="font-size:11.5px;color:var(--subtext);" id="scorcioAttribution">Fonte: Voce Ufficiale Wikipedia Italia &amp; Wiki Loves Monuments</span>
+            <div style="display:flex;gap:8px;">
+              <button class="pill" id="btnSkipScorcio" style="padding:6px 12px;font-size:12px;" onclick="cambiaScorcioGratis()">🔄 Cambia foto (gratis)</button>
+              <button class="btn btn-primary" id="btnNextScorcio" style="display:none;padding:9px 16px;" onclick="caricaNuovoScorcio()">Prossimo Scorcio ➜</button>
+            </div>
           </div>
         </div>
 
@@ -2690,7 +2693,7 @@
     }
 
     // =========================================================================
-    // 3. SCORCIO SEGRETO (FOTO REALI DA WIKIMEDIA COMMONS API — GRATIS)
+    // 3. SCORCIO SEGRETO (VOCI UFFICIALI COMUNI WIKIPEDIA + WIKI LOVES MONUMENTS)
     // =========================================================================
     var SCORCIO_STATO = {
       attivo: false,
@@ -2698,75 +2701,248 @@
       punti: 0,
       target: null,
       fotoUrls: [],
-      risposto: false
+      creditiFoto: [],
+      risposto: false,
+      usatiSessione: {}
     };
+
+    var PAROLE_VIETATE_FOTO = [
+      'stemma', 'gonfalone', 'blason', 'coat', 'arms', 'coa', 'bandiera', 'flag',
+      'map', 'mappa', 'locator', 'posizione', 'location', 'cartina', 'planimetria',
+      'cartello', 'segnale', 'sign', 'sentiero', 'trail', 'indicazion', 'benvenuti', 'welcome',
+      'targa', 'plaque', 'lapide', 'iscrizione', 'epigrafe', 'stazione', 'station', 'ferrovia',
+      'railway', 'trenitalia', 'autobus', 'municipio', 'palazzo comunale', 'casa comunale', 'sede comunale',
+      'town hall', 'city hall', 'poste', 'scuola', 'ospedale', 'cimitero', 'cemetery', 'tomba', 'tomb',
+      'cat', 'gatto', 'felis', 'kitten', 'dog', 'cane', 'animal', 'bird', 'uccello', 'insect', 'farfalla',
+      'flower', 'fiore', 'pianta', 'fungo', 'portrait', 'ritratto', 'selfie', 'persone', 'people',
+      'boy', 'girl', 'ragazzo', 'ragazza', 'uomo', 'donna', 'sindaco', 'vescovo', 'cardinale', 'papa',
+      'calciatore', 'squadra', 'partita', 'concerto', 'processione', 'festa', 'folla', 'manifestazione',
+      'interno', 'interior', 'indoor', 'stanza', 'room', 'aula', 'graffiti', 'murale', 'scritta',
+      'dipinto', 'painting', 'affresco', 'fresco', 'quadro', 'tela', 'pala', 'altare', 'organo',
+      'statua', 'statue', 'busto', 'bust', 'scultura', 'moneta', 'coin', 'francobollo', 'stamp',
+      'libro', 'manoscritto', 'pergamen', 'documento', 'piatto', 'food', 'cibo', 'ricetta', 'vino',
+      'bottiglia', 'formaggio', 'salume', 'dolce', 'torta', 'pane', 'pizza', 'pasta',
+      'logo', 'icon', 'stub', 'banner', 'diagram', 'grafico', 'chart', 'panorama_non_disponibile'
+    ];
+
+    var PAROLE_PREMIATE_FOTO = [
+      'panorama', 'veduta', 'view', 'skyline', 'borgo', 'centro storico', 'paesaggio', 'landscape',
+      'piazza', 'castello', 'rocca', 'fortezza', 'torre', 'mura', 'porta', 'ponte', 'acquedotto',
+      'duomo', 'cattedrale', 'basilica', 'abbazia', 'pieve', 'chiesa', 'santuario', 'convento',
+      'palazzo', 'villa', 'teatro', 'anfiteatro', 'tempio', 'area archeologica',
+      'lungomare', 'porto', 'baia', 'golfo', 'scogliera', 'spiaggia', 'lago', 'fiume', 'cascata',
+      'belvedere', 'collina', 'montagna', 'dolomiti', 'wiki loves monuments'
+    ];
+
+    function pulisciHtmlMeta(str) {
+      if (!str) return '';
+      return String(str).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function valutaImmagineComune(pageObj, nomefileCopertina, isFonteEsterna) {
+      if (!pageObj || !pageObj.imageinfo || !pageObj.imageinfo[0]) return null;
+      var info = pageObj.imageinfo[0];
+      var url = info.thumburl || info.url || '';
+      var titolo = String(pageObj.title || '').toLowerCase();
+      if (!url) return null;
+
+      // Accetta solo vere fotografie JPEG (niente SVG, PNG di icone/mappe/stemmi o GIF)
+      if (!titolo.endsWith('.jpg') && !titolo.endsWith('.jpeg')) return null;
+
+      // Verifica dimensioni e orientamento rigorosamente ORIZZONTALE (scarta ritratti, statue, cartelli verticali)
+      var w = parseInt(info.width || 0, 10);
+      var h = parseInt(info.height || 0, 10);
+      if (w < 640 || h < 360) return null;
+      if (w < h * 1.15) return null;
+      if (w > h * 4.2) return null; // evita strisce illeggibili
+
+      var meta = info.extmetadata || {};
+      var desc = pulisciHtmlMeta(meta.ImageDescription && meta.ImageDescription.value).toLowerCase();
+      var cats = pulisciHtmlMeta(meta.Categories && meta.Categories.value).toLowerCase();
+      var credit = pulisciHtmlMeta(meta.Artist && meta.Artist.value);
+      var testoControllo = titolo + ' ' + desc + ' ' + cats;
+
+      for (var i = 0; i < PAROLE_VIETATE_FOTO.length; i++) {
+        if (testoControllo.indexOf(PAROLE_VIETATE_FOTO[i]) >= 0) {
+          return null;
+        }
+      }
+
+      var score = 10;
+      var isLead = nomefileCopertina && titolo.indexOf(nomefileCopertina.toLowerCase()) >= 0;
+      if (isLead) score += 120; // La foto principale dell'infobox Wikipedia del Comune vince sempre come 1a foto!
+
+      var haParolaArchitettura = false;
+      for (var j = 0; j < PAROLE_PREMIATE_FOTO.length; j++) {
+        if (testoControllo.indexOf(PAROLE_PREMIATE_FOTO[j]) >= 0) {
+          score += 25;
+          haParolaArchitettura = true;
+        }
+      }
+      if (cats.indexOf('wiki loves monuments') >= 0) {
+        score += 35;
+        haParolaArchitettura = true;
+      }
+
+      // Se proviene da ricerca di supporto su Commons, esige almeno una parola paesaggistica/monumentale certificata
+      if (isFonteEsterna && !haParolaArchitettura) return null;
+
+      return {
+        url: url,
+        score: score,
+        autore: credit ? credit.substring(0, 45) : 'Wikimedia / Wikipedia Italia'
+      };
+    }
+
+    function estraiTitoloWikipedia(comune) {
+      if (comune.wiki && comune.wiki.indexOf('/wiki/') >= 0) {
+        try {
+          return decodeURIComponent(comune.wiki.split('/wiki/')[1].split('#')[0]);
+        } catch (e) {}
+      }
+      return comune.nome;
+    }
+
+    async function cercaFotoCurateComune(comune) {
+      var wikiTitle = estraiTitoloWikipedia(comune);
+      var raccolte = [];
+      var urlVisti = {};
+      var nomeCopertina = '';
+
+      // PASSO 1: Chiede alla voce ufficiale del Comune su it.wikipedia.org l'immagine principale dell'infobox
+      try {
+        var leadApi = 'https://it.wikipedia.org/w/api.php?origin=*&format=json&action=query&redirects=1' +
+          '&titles=' + encodeURIComponent(wikiTitle) +
+          '&prop=pageimages&piprop=name|thumbnail|original&pithumbsize=1000';
+        var rLead = await fetchRapido(leadApi, 6500);
+        var jLead = await rLead.json();
+        if (jLead.query && jLead.query.pages) {
+          var pArr = Object.values(jLead.query.pages);
+          if (pArr[0] && pArr[0].pageimage) {
+            nomeCopertina = String(pArr[0].pageimage).replace(/_/g, ' ');
+          }
+        }
+      } catch (e) {}
+
+      // PASSO 2: Estrae la galleria curata dai redattori dentro la pagina Wikipedia del Comune
+      try {
+        var galApi = 'https://it.wikipedia.org/w/api.php?origin=*&format=json&action=query&redirects=1' +
+          '&titles=' + encodeURIComponent(wikiTitle) +
+          '&generator=images&gimlimit=28&prop=imageinfo&iiprop=url|dimensions|extmetadata&iiurlwidth=1000';
+        var rGal = await fetchRapido(galApi, 7500);
+        var jGal = await rGal.json();
+        if (jGal.query && jGal.query.pages) {
+          Object.values(jGal.query.pages).forEach(function(pg) {
+            var val = valutaImmagineComune(pg, nomeCopertina, false);
+            if (val && !urlVisti[val.url]) {
+              urlVisti[val.url] = true;
+              raccolte.push(val);
+            }
+          });
+        }
+      } catch (e2) {}
+
+      // PASSO 3: Se la voce Wikipedia ha meno di 3 foto, integra con vedute/monumenti certificati (es. Wiki Loves Monuments)
+      if (raccolte.length < 3) {
+        try {
+          var queryTesto = '"' + comune.nome + '" (panorama OR veduta OR piazza OR castello OR chiesa OR centro OR borgo)';
+          var wlmApi = 'https://commons.wikimedia.org/w/api.php?origin=*&format=json&action=query' +
+            '&generator=search&gsrnamespace=6&gsrlimit=15&gsrsearch=' + encodeURIComponent(queryTesto) +
+            '&prop=imageinfo&iiprop=url|dimensions|extmetadata&iiurlwidth=1000';
+          var rWlm = await fetchRapido(wlmApi, 6500);
+          var jWlm = await rWlm.json();
+          if (jWlm.query && jWlm.query.pages) {
+            Object.values(jWlm.query.pages).forEach(function(pg) {
+              var tit = String(pg.title || '').toLowerCase();
+              // Verifica che il file riguardi davvero quel comune
+              if (tit.indexOf(comune.nome.toLowerCase()) >= 0) {
+                var val = valutaImmagineComune(pg, nomeCopertina, true);
+                if (val && !urlVisti[val.url]) {
+                  urlVisti[val.url] = true;
+                  raccolte.push(val);
+                }
+              }
+            });
+          }
+        } catch (e3) {}
+      }
+
+      raccolte.sort(function(a, b) { return b.score - a.score; });
+      return raccolte.slice(0, 3);
+    }
+
+    function cambiaScorcioGratis() {
+      if (SCORCIO_STATO.risposto) return;
+      SCORCIO_STATO.round = Math.max(0, SCORCIO_STATO.round - 1);
+      caricaNuovoScorcio();
+    }
 
     async function caricaNuovoScorcio() {
       if (!DB_COMUNI.length) return;
       SCORCIO_STATO.attivo = true;
       SCORCIO_STATO.risposto = false;
       SCORCIO_STATO.round = (SCORCIO_STATO.round % 5) + 1;
+      if (SCORCIO_STATO.round === 1 && Object.keys(SCORCIO_STATO.usatiSessione).length > 30) {
+        SCORCIO_STATO.usatiSessione = {};
+      }
       if (SCORCIO_STATO.round === 1) SCORCIO_STATO.punti = 0;
 
       document.getElementById('lblScorcioRound').textContent = SCORCIO_STATO.round + '/5';
       document.getElementById('lblScorcioScore').textContent = SCORCIO_STATO.punti + ' pt';
       document.getElementById('btnNextScorcio').style.display = 'none';
+      document.getElementById('btnSkipScorcio').style.display = 'inline-flex';
       document.getElementById('scorcioImg').style.display = 'none';
       document.getElementById('scorcioLoadingMsg').style.display = 'block';
-      document.getElementById('scorcioLoadingMsg').textContent = '📷 Ricerca scorcio fotografico reale in Italia...';
-      document.getElementById('scorcioExtraBox').innerHTML = '<div style="color:var(--subtext);font-size:13.5px;">Osserva la fotografia: quale comune italiano ritrae questo scorcio?</div>';
+      document.getElementById('scorcioLoadingMsg').textContent = '📷 Selezione veduta ufficiale del comune da Wikipedia Italia...';
+      document.getElementById('scorcioAttribution').textContent = 'Fonte: Voce Ufficiale Wikipedia Italia & Wiki Loves Monuments';
+      document.getElementById('scorcioExtraBox').innerHTML =
+        '<div style="color:var(--subtext);font-size:13.5px;">Osserva il panorama e i monumenti ufficiali del comune: riesci a riconoscerlo?</div>';
 
-      var candidati = DB_COMUNI.filter(function(c) { return c.pop >= 4000 && c.arte.length > 25; });
+      var candidati = DB_COMUNI.filter(function(c) {
+        return c.pop >= 5500 && c.arte.length > 25 && !SCORCIO_STATO.usatiSessione[c.nome];
+      });
+      if (candidati.length < 10) candidati = DB_COMUNI;
+
       var fotos = [];
       var scelto = null;
 
-      for (var tent = 0; tent < 6; tent++) {
+      // Cerca finché trova un comune con almeno 2 foto panoramiche/monumentali certificate (niente gatti né cartelli!)
+      for (var tent = 0; tent < 9; tent++) {
         var cand = candidati[Math.floor(Math.random() * candidati.length)];
-        try {
-          var apiUrl = 'https://commons.wikimedia.org/w/api.php?origin=*&format=json&action=query' +
-            '&generator=geosearch&ggsprimary=all&ggsnamespace=6&ggsradius=3500' +
-            '&ggscoord=' + cand.lat + '|' + cand.lon + '&ggslimit=12' +
-            '&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=960';
-          var r = await fetch(apiUrl);
-          var j = await r.json();
-          if (j.query && j.query.pages) {
-            var pages = Object.values(j.query.pages);
-            var valide = pages.filter(function(p) {
-              var t = (p.title || '').toLowerCase();
-              var u = (p.imageinfo && p.imageinfo[0]) ? (p.imageinfo[0].thumburl || p.imageinfo[0].url || '') : '';
-              return u && (t.endsWith('.jpg') || t.endsWith('.jpeg')) &&
-                     t.indexOf('stemma') < 0 && t.indexOf('coat') < 0 &&
-                     t.indexOf('map') < 0 && t.indexOf('locator') < 0;
-            });
-            if (valide.length > 0) {
-              scelto = cand;
-              fotos = valide.slice(0, 3).map(function(p) { return p.imageinfo[0].thumburl || p.imageinfo[0].url; });
-              break;
-            }
-          }
-        } catch (e) {}
+        var trovate = await cercaFotoCurateComune(cand);
+        if (trovate.length >= 2 || (tent >= 5 && trovate.length >= 1)) {
+          scelto = cand;
+          fotos = trovate;
+          SCORCIO_STATO.usatiSessione[cand.nome] = true;
+          break;
+        }
       }
 
       if (!scelto) {
         scelto = candidati[Math.floor(Math.random() * candidati.length)];
-        fotos = scelto.stemma ? [scelto.stemma] : [];
+        fotos = [];
       }
 
       SCORCIO_STATO.target = scelto;
-      SCORCIO_STATO.fotoUrls = fotos;
+      SCORCIO_STATO.fotoUrls = fotos.map(function(f) { return f.url; });
+      SCORCIO_STATO.creditiFoto = fotos.map(function(f) { return f.autore; });
 
-      if (fotos.length > 0) {
+      if (SCORCIO_STATO.fotoUrls.length > 0) {
         mostraFotoScorcio(0);
       } else {
-        document.getElementById('scorcioLoadingMsg').textContent = '🏛️ Indizio testuale paesaggistico: ' + oscuraNomeTesto(scelto.natura, scelto);
+        document.getElementById('scorcioLoadingMsg').textContent =
+          '🏛️ Indizio architettonico: ' + oscuraNomeTesto(scelto.arte || scelto.natura, scelto);
       }
 
-      document.getElementById('scorcioPhotoTabs').innerHTML = fotos.map(function(_, idx) {
-        return '<button class="' + (idx === 0 ? 'active' : '') + '" onclick="mostraFotoScorcio(' + idx + ')">📷 Angolazione ' + (idx + 1) + '</button>';
+      document.getElementById('scorcioPhotoTabs').innerHTML = SCORCIO_STATO.fotoUrls.map(function(_, idx) {
+        var etic = idx === 0 ? '🏙️ Veduta Principale' : '🏛️ Scorcio ' + (idx + 1);
+        return '<button class="' + (idx === 0 ? 'active' : '') + '" onclick="mostraFotoScorcio(' + idx + ')">' + etic + '</button>';
       }).join('');
 
       var opzioni = [scelto];
-      while (opzioni.length < 4) {
+      var guard = 0;
+      while (opzioni.length < 4 && guard < 200) {
+        guard++;
         var dist = candidati[Math.floor(Math.random() * candidati.length)];
         if (dist.nome !== scelto.nome && dist.reg !== scelto.reg && !opzioni.some(function(o) { return o.nome === dist.nome; })) {
           opzioni.push(dist);
@@ -2782,10 +2958,16 @@
 
     function mostraFotoScorcio(idx) {
       var img = document.getElementById('scorcioImg');
+      img.style.display = 'none';
+      document.getElementById('scorcioLoadingMsg').style.display = 'block';
+      document.getElementById('scorcioLoadingMsg').textContent = '📷 Caricamento immagine...';
       img.src = SCORCIO_STATO.fotoUrls[idx];
       img.onload = function() {
         document.getElementById('scorcioLoadingMsg').style.display = 'none';
         img.style.display = 'block';
+      };
+      img.onerror = function() {
+        document.getElementById('scorcioLoadingMsg').textContent = 'Immagine non disponibile, prova un\'altra angolazione.';
       };
       var btns = document.querySelectorAll('#scorcioPhotoTabs button');
       for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('active', i === idx);
@@ -2821,10 +3003,15 @@
         aggiungiPuntiEPassi(1000, 10);
       }
       document.getElementById('lblScorcioScore').textContent = SCORCIO_STATO.punti + ' pt';
+      document.getElementById('btnSkipScorcio').style.display = 'none';
+      document.getElementById('btnNextScorcio').style.display = 'inline-flex';
+      if (SCORCIO_STATO.creditiFoto[0]) {
+        document.getElementById('scorcioAttribution').textContent =
+          'Foto: © ' + SCORCIO_STATO.creditiFoto[0] + ' (CC Wikipedia / Commons)';
+      }
       document.getElementById('scorcioExtraBox').innerHTML =
         '<h4 class="serif" style="margin:0 0 6px;">' + (esatto ? '✅ Esatto! Era ' : '📍 Lo scorcio ritraeva ') + c.nome + ' (' + c.prov + ', ' + c.reg + ')</h4>' +
         '<p style="margin:0;font-size:13.5px;line-height:1.5;">' + c.arte + '</p>';
-      document.getElementById('btnNextScorcio').style.display = 'inline-flex';
     }
 
     // =========================================================================
@@ -3321,29 +3508,65 @@
       aggiornaStatPassaporto();
     }
 
+    function disegnaRettangoloArrotondato(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    function scriviTestoAutoFit(ctx, testo, x, y, maxWidth, sizeMax, sizeMin, famiglia, peso) {
+      var sz = sizeMax;
+      var wWeight = peso || 'bold';
+      ctx.textAlign = 'center';
+      while (sz > sizeMin) {
+        ctx.font = wWeight + ' ' + sz + 'px ' + famiglia;
+        if (ctx.measureText(testo).width <= maxWidth) break;
+        sz -= 2;
+      }
+      ctx.fillText(testo, x, y, maxWidth);
+    }
+
     async function scaricaPosterSocial() {
       await assicuraGeoJsonConfini();
       var canvas = document.getElementById('posterCanvas');
       var ctx = canvas.getContext('2d');
+
+      // Sfondo crema pergamena GeoStivale
       ctx.fillStyle = '#FDFBF7';
       ctx.fillRect(0, 0, 1080, 1920);
 
-      // Cornice dorata elegante
+      // Cornice esterna oro + filetto interno elegante
       ctx.strokeStyle = '#F59E0B';
       ctx.lineWidth = 8;
       ctx.strokeRect(42, 42, 996, 1836);
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(58, 58, 964, 1804);
 
+      // Pill superiore
+      ctx.fillStyle = '#E0F2FE';
+      disegnaRettangoloArrotondato(ctx, 330, 88, 420, 44, 22);
+      ctx.fill();
+      ctx.fillStyle = '#0369A1';
+      scriviTestoAutoFit(ctx, 'PASSAPORTO UFFICIALE GEOSTIVALE', 540, 117, 390, 20, 14, '"Plus Jakarta Sans", sans-serif', '800');
+
+      // Titolo e Nome Utente con riduzione automatica se lungo
       ctx.fillStyle = '#0077CC';
-      ctx.font = 'bold 64px Georgia, serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('IL MIO STIVALE', 540, 155);
+      scriviTestoAutoFit(ctx, 'IL MIO STIVALE', 540, 196, 880, 64, 40, 'Georgia, serif', 'bold');
 
       var nomeUt = document.getElementById('inpPassaportoNome').value.trim() || STATO_UTENTE.nickname || 'Esploratore GeoStivale';
       ctx.fillStyle = '#1E293B';
-      ctx.font = 'bold 38px sans-serif';
-      ctx.fillText('Passaporto Ufficiale di ' + nomeUt, 540, 220);
+      scriviTestoAutoFit(ctx, 'Esploratore: ' + nomeUt, 540, 250, 880, 34, 20, '"Plus Jakarta Sans", sans-serif', '700');
 
-      // Disegna le 107 province italiane sul Canvas!
+      // Disegna le 107 province italiane ben centrate
       if (GEO_PROVINCE && GEO_PROVINCE.features) {
         GEO_PROVINCE.features.forEach(function(pf) {
           var nome = nomeProvFeat(pf);
@@ -3362,8 +3585,8 @@
             for (var i = 0; i < ring.length; i++) {
               var lon = ring[i][0];
               var lat = ring[i][1];
-              var x = 130 + ((lon - 6.5) / 12.2) * 820;
-              var y = 1380 - ((lat - 35.4) / 11.8) * 1040;
+              var x = 135 + ((lon - 6.5) / 12.2) * 810;
+              var y = 1395 - ((lat - 35.4) / 11.8) * 1050;
               if (i === 0) ctx.moveTo(x, y);
               else ctx.lineTo(x, y);
             }
@@ -3374,24 +3597,62 @@
         });
       }
 
+      // Card riepilogo inferiore arrotondata (larghezza 900px, margini interni protetti a 810px!)
       var fatte = STATO_UTENTE.provinceVisitate.length;
       var perc = Math.min(100, Math.round((fatte / 107) * 100));
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.08)';
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetY = 8;
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(110, 1480, 860, 250);
+      disegnaRettangoloArrotondato(ctx, 90, 1455, 900, 280, 28);
+      ctx.fill();
+      ctx.restore();
+
       ctx.strokeStyle = '#CBD5E1';
       ctx.lineWidth = 3;
-      ctx.strokeRect(110, 1480, 860, 250);
+      disegnaRettangoloArrotondato(ctx, 90, 1455, 900, 280, 28);
+      ctx.stroke();
 
+      // Percentuale principale (mai più fuori dal riquadro neanche al 100%!)
       ctx.fillStyle = '#047857';
-      ctx.font = 'bold 76px Georgia, serif';
-      ctx.fillText(perc + '% D\'ITALIA ESPLORATA', 540, 1585);
-      ctx.fillStyle = '#475569';
-      ctx.font = 'bold 34px sans-serif';
-      ctx.fillText(fatte + ' Province su 107 • ' + document.getElementById('lblGradoViaggiatore').textContent, 540, 1665);
+      scriviTestoAutoFit(ctx, perc + '% D\'ITALIA ESPLORATA', 540, 1545, 810, 54, 34, 'Georgia, serif', 'bold');
 
+      // Barra di avanzamento grafica
+      ctx.fillStyle = '#F1F5F9';
+      disegnaRettangoloArrotondato(ctx, 160, 1578, 760, 22, 11);
+      ctx.fill();
+      if (perc > 0) {
+        var fillW = Math.max(24, Math.round((760 * perc) / 100));
+        ctx.fillStyle = '#10B981';
+        disegnaRettangoloArrotondato(ctx, 160, 1578, fillW, 22, 11);
+        ctx.fill();
+      }
+
+      // Sottotitolo province + grado (pulito da emoji per resa uniforme su ogni sistema operativo)
+      var gradoRaw = document.getElementById('lblGradoViaggiatore').textContent || 'Viaggiatore Curioso';
+      var gradoPulito = gradoRaw.replace(/[^\w\sÀ-ÿ'’\-]/g, '').trim();
+      ctx.fillStyle = '#475569';
+      scriviTestoAutoFit(ctx, fatte + ' Province su 107  •  ' + gradoPulito, 540, 1662, 810, 31, 20, '"Plus Jakarta Sans", sans-serif', '700');
+
+      var regioniToccate = {};
+      STATO_UTENTE.provinceVisitate.forEach(function(pNome) {
+        var pObj = DB_PROVINCE.find(function(x) {
+          return pulisciStr(x.Nome_Provincia || x.nome_provincia).split('/')[0].trim().toLowerCase() === pNome.toLowerCase();
+        });
+        if (pObj) {
+          var rN = pulisciStr(pObj.Regione_Appartenenza || pObj.regione_appartenenza).split('/')[0].trim();
+          if (rN) regioniToccate[rN] = true;
+        }
+      });
+      var nRegToccate = Object.keys(regioniToccate).length;
+      ctx.fillStyle = '#64748B';
+      scriviTestoAutoFit(ctx, nRegToccate + ' Regioni su 20 visitate', 540, 1706, 810, 24, 18, '"Plus Jakarta Sans", sans-serif', '600');
+
+      // Footer
       ctx.fillStyle = '#0077CC';
-      ctx.font = 'bold 30px sans-serif';
-      ctx.fillText('Crea la tua mappa gratis su GeoStivale • App & Web', 540, 1815);
+      scriviTestoAutoFit(ctx, 'Crea gratis la tua mappa su geostivale.it  •  Web & App', 540, 1812, 880, 28, 18, '"Plus Jakarta Sans", sans-serif', '800');
 
       var link = document.createElement('a');
       link.download = 'Mio_Stivale_GeoStivale.png';
