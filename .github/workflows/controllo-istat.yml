@@ -1,0 +1,229 @@
+name: Controllo Mensile Variazioni Comuni ISTAT
+
+on:
+  schedule:
+    # Esegue il controllo gratuito ogni mese (il giorno 2 alle 08:00 UTC)
+    - cron: '0 8 2 * *'
+  workflow_dispatch:
+    # Permette di lanciare il controllo anche a mano in 1 clic dalla scheda "Actions" di GitHub
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  verifica-comuni-istat:
+    name: Confronta comuni.json con Elenco Ufficiale ISTAT
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Scarica il repository comuniitalia-data
+        uses: actions/checkout@v4
+
+      - name: Configura Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Confronta Elenco ISTAT con comuni.json
+        id: check_istat
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          python3 - << 'EOF'
+          import csv
+          import io
+          import json
+          import os
+          import re
+          import ssl
+          import urllib.request
+          from datetime import datetime, timezone
+
+          def norm_name(s):
+              if not s:
+                  return ""
+              s = str(s).strip().split("/")[0].strip().lower()
+              s = re.sub(r"[’\x60´']", "'", s)
+              s = re.sub(r"\s+", " ", s)
+              return s
+
+          # 1. Carica comuni.json locale del repository comuniitalia-data
+          with open("comuni.json", "r", encoding="utf-8") as f:
+              raw = f.read()
+          raw_clean = re.sub(r":\s*(-?Infinity|NaN)\b", ": null", raw)
+          parsed = json.loads(raw_clean)
+          lista_app = parsed if isinstance(parsed, list) else (parsed.get("comuni") or parsed.get("data") or [])
+
+          comuni_app = {}
+          for c in lista_app:
+              nome = str(c.get("Nome") or c.get("nome") or "").strip()
+              sigla = str(c.get("Provincia") or c.get("provincia") or "").strip().upper()
+              if nome:
+                  comuni_app[norm_name(nome)] = {"nome": nome, "sigla": sigla}
+
+          print(f"Comuni presenti in comuni.json: {len(comuni_app)}")
+
+          # 2. Scarica il permalink ufficiale ISTAT dei Comuni in vigore
+          urls_istat = [
+              "https://www.istat.it/storage/codici-unita-amministrative/Elenco-comuni-italiani.csv",
+              "https://situas.istat.it/ShibO2Module/api/Report/Spool/61?pfun=61"
+          ]
+
+          csv_bytes = None
+          ctx = ssl.create_default_context()
+          ctx.check_hostname = False
+          ctx.verify_mode = ssl.CERT_NONE
+
+          for u in urls_istat:
+              try:
+                  req = urllib.request.Request(
+                      u,
+                      headers={"User-Agent": "Mozilla/5.0 (GeoStivale-ISTAT-Monitor/1.0)"}
+                  )
+                  with urllib.request.urlopen(req, timeout=45, context=ctx) as resp:
+                      data = resp.read()
+                      if len(data) > 50000:
+                          csv_bytes = data
+                          print(f"Scaricato elenco ufficiale da: {u} ({len(data)} byte)")
+                          break
+              except Exception as err:
+                  print(f"Tentativo fallito su {u}: {err}")
+
+          if not csv_bytes:
+              raise RuntimeError("Impossibile raggiungere l'elenco ufficiale ISTAT in questo momento.")
+
+          testo_csv = None
+          for enc in ("utf-8-sig", "cp1252", "latin-1"):
+              try:
+                  cand = csv_bytes.decode(enc)
+                  if "Denominazione" in cand or "Comune" in cand:
+                      testo_csv = cand
+                      break
+              except Exception:
+                  pass
+          if not testo_csv:
+              testo_csv = csv_bytes.decode("latin-1", errors="replace")
+
+          reader = csv.reader(io.StringIO(testo_csv), delimiter=";")
+          headers = []
+          comuni_istat = {}
+
+          for row in reader:
+              if not row or len(row) < 5:
+                  continue
+              if not headers:
+                  headers = [h.strip() for h in row]
+                  continue
+
+              idx_nome_it = next((i for i, h in enumerate(headers) if "Denominazione in italiano" in h), 6)
+              idx_nome_all = next((i for i, h in enumerate(headers) if "Denominazione" in h), 5)
+              idx_sigla = next((i for i, h in enumerate(headers) if "Sigla automobilistica" in h), 14)
+
+              nome_it = row[idx_nome_it].strip() if idx_nome_it < len(row) else ""
+              if not nome_it and idx_nome_all < len(row):
+                  nome_it = row[idx_nome_all].strip()
+              sigla_ist = row[idx_sigla].strip().upper() if idx_sigla < len(row) else ""
+
+              if nome_it:
+                  comuni_istat[norm_name(nome_it)] = {"nome": nome_it, "sigla": sigla_ist}
+
+          print(f"Comuni attivi nell'elenco ufficiale ISTAT: {len(comuni_istat)}")
+
+          # 3. Confronto puntuale tra ISTAT e comuni.json
+          nuovi_istat = sorted(
+              [comuni_istat[k]["nome"] + f" ({comuni_istat[k]['sigla']})" for k in comuni_istat if k not in comuni_app]
+          )
+          soppressi_app = sorted(
+              [comuni_app[k]["nome"] + f" ({comuni_app[k]['sigla']})" for k in comuni_app if k not in comuni_istat]
+          )
+          cambi_sigla = []
+          for k in comuni_istat:
+              if k in comuni_app:
+                  s_ist = comuni_istat[k]["sigla"]
+                  s_app = comuni_app[k]["sigla"]
+                  if s_ist and s_app and s_ist != s_app:
+                      cambi_sigla.append(f"{comuni_istat[k]['nome']}: {s_app} -> {s_ist}")
+          cambi_sigla.sort()
+
+          oggi = datetime.now(timezone.utc).strftime("%d/%m/%Y")
+          ha_differenze = bool(nuovi_istat or soppressi_app or cambi_sigla)
+
+          righe_md = [
+              f"## 📡 Report Osservatorio ISTAT — {oggi}",
+              f"- **Comuni in comuni.json (GeoStivale):** {len(comuni_app)}",
+              f"- **Comuni ufficiali attivi ISTAT:** {len(comuni_istat)}",
+              ""
+          ]
+
+          if not ha_differenze:
+              righe_md.append("✅ **Nessuna variazione rilevata:** comuni.json è allineato al 100% con l'elenco ufficiale ISTAT!")
+          else:
+              if nuovi_istat:
+                  righe_md.append(f"### 🆕 Nuovi comuni o ridenominazioni ISTAT ({len(nuovi_istat)})")
+                  for x in nuovi_istat[:50]:
+                      righe_md.append(f"- {x}")
+                  righe_md.append("")
+              if soppressi_app:
+                  righe_md.append(f"### 🗑️ Comuni fusi o soppressi ({len(soppressi_app)})")
+                  for x in soppressi_app[:50]:
+                      righe_md.append(f"- {x}")
+                  righe_md.append("")
+              if cambi_sigla:
+                  righe_md.append(f"### 🔄 Variazioni di Sigla Provincia ({len(cambi_sigla)})")
+                  for x in cambi_sigla[:50]:
+                      righe_md.append(f"- {x}")
+                  righe_md.append("")
+              righe_md.append("🔗 Pagina ufficiale ISTAT: https://www.istat.it/classificazioni-e-definizioni/codici-dei-comuni-delle-province-e-delle-regioni/")
+
+          report_text = "\n".join(righe_md)
+          print(report_text)
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write(report_text + "\n")
+
+          # 4. Se ci sono variazioni, apre una Issue su GitHub (che invia subito un'email automatica al proprietario!)
+          token = os.environ.get("GH_TOKEN", "")
+          repo = os.environ.get("REPO_FULL", "")
+          if ha_differenze and token and repo:
+              titolo_issue = f"📡 Variazione Comuni ISTAT rilevata ({len(comuni_istat)} comuni attivi)"
+              api_issues = f"https://api.github.com/repos/{repo}/issues"
+
+              req_get = urllib.request.Request(
+                  api_issues + "?state=open&per_page=20",
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "GeoStivale-ISTAT-Bot"
+                  }
+              )
+              gia_aperta = False
+              with urllib.request.urlopen(req_get, timeout=20) as rg:
+                  aperti = json.loads(rg.read().decode("utf-8"))
+                  for iss in aperti:
+                      if iss.get("title") == titolo_issue:
+                          gia_aperta = True
+                          break
+
+              if not gia_aperta:
+                  payload = json.dumps({"title": titolo_issue, "body": report_text}).encode("utf-8")
+                  req_post = urllib.request.Request(
+                      api_issues,
+                      data=payload,
+                      method="POST",
+                      headers={
+                          "Authorization": f"Bearer {token}",
+                          "Accept": "application/vnd.github+json",
+                          "Content-Type": "application/json",
+                          "User-Agent": "GeoStivale-ISTAT-Bot"
+                      }
+                  )
+                  with urllib.request.urlopen(req_post, timeout=20) as rp:
+                      creata = json.loads(rp.read().decode("utf-8"))
+                      print(f"Segnalazione aperta con successo (email inviata): {creata.get('html_url')}")
+              else:
+                  print("Segnalazione identica già aperta: nessuna nuova email duplicata.")
+          EOF
